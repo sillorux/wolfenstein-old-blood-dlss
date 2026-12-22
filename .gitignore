@@ -1,0 +1,6 @@
+build/
+external/
+*.log
+*.ini
+*.dll
+*.addon64
