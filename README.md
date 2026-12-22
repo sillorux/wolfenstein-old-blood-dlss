@@ -3,7 +3,10 @@
 A [ReShade](https://reshade.me) add-on that gives Wolfenstein: The Old Blood NVIDIA DLAA: DLSS used as anti-aliasing at
 full resolution. It replaces the game's MSAA. DLSS upscaling modes are included, but are experimental.
 
-**Pre-release 0.5.0.** Played on one PC (RTX 5070 Ti, 2560x1440, Steam version). Other setups are untested.
+**Pre-release 0.5.0.** Development versions were played on one PC (RTX 5070 Ti, 2560x1440, Steam version). This build has the
+development tools removed and passed the offline tests, but has not been played yet. Other setups are untested.
+
+**[Download TOBDLSS-0.5.0.zip](https://github.com/sillorux/wolfenstein-old-blood-dlss/raw/main/download/TOBDLSS-0.5.0.zip)**
 
 ## Requirements
 
@@ -17,7 +20,7 @@ full resolution. It replaces the game's MSAA. DLSS upscaling modes are included,
 
 1. Close the game.
 2. Install ReShade with full add-on support for `WolfOldBlood_x64.exe` and choose **OpenGL**. No effects are needed.
-3. Put `tobdlss.addon64` and `nvngx_dlss.dll` in the folder with `WolfOldBlood_x64.exe`.
+3. Put `tobdlss.addon64` (from the ZIP) and `nvngx_dlss.dll` in the folder with `WolfOldBlood_x64.exe`.
 4. In the game's video options, set **Anti-Aliasing to Off** and turn **Screen Space Reflections on**. The add-on reads
    the camera from the reflections pass and does nothing without it.
 5. Load into gameplay, press **Home** and open **Wolfenstein Old Blood DLSS**. "DLSS: ready" with a rising number means
@@ -76,8 +79,8 @@ sudo apt install clang lld llvm mingw-w64 git
 ./build.sh
 ```
 
-With the same tool versions (Ubuntu 24.04: clang 18.1.3, MinGW-w64 GCC 13.2) this gives the same file as the release,
-so you can compare its SHA-256 with `SHA256SUMS.txt`.
+With the same tool versions (Ubuntu 24.04: clang 18.1.3, MinGW-w64 GCC 13.2) this gives the same `tobdlss.addon64` as in
+the ZIP, so you can compare its SHA-256 with [`download/SHA256SUMS.txt`](download/SHA256SUMS.txt).
 
 ## Credits
 
