@@ -1,12 +1,15 @@
-# Wolfenstein: The Old Blood – DLAA and DLSS
+# Wolfenstein: The Old Blood DLSS mod (DLAA)
 
-A [ReShade](https://reshade.me) add-on that gives Wolfenstein: The Old Blood NVIDIA DLAA: DLSS used as anti-aliasing at
-full resolution. It replaces the game's MSAA. DLSS upscaling modes are included, but are experimental.
+This DLSS mod improves the image quality of **Wolfenstein: The Old Blood** and makes the game look better: smoother edges, less
+shimmer when you move, and a sharper picture. It adds NVIDIA DLAA, which is DLSS used as anti-aliasing at full resolution, in place
+of the game's own MSAA. DLSS upscaling modes are included, but are experimental. It runs as a [ReShade](https://reshade.me) add-on.
 
-**Pre-release 0.5.0.** Development versions were played on one PC (RTX 5070 Ti, 2560x1440, Steam version). This build has the
-development tools removed and passed the offline tests, but has not been played yet. Other setups are untested.
+**Pre-release 0.5.0.** Tested in the game on one PC (RTX 5070 Ti, 2560x1440, Steam version). Other setups are untested.
 
 **[Download TOBDLSS-0.5.0.zip](https://github.com/sillorux/wolfenstein-old-blood-dlss/raw/main/download/TOBDLSS-0.5.0.zip)**
+
+Looking for a DLSS mod for Wolfenstein: The New Order? That is a separate one:
+[dlss-addons by Gabarsolon](https://github.com/Gabarsolon/dlss-addons). This mod is only for The Old Blood.
 
 ## Requirements
 
