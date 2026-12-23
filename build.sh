@@ -36,5 +36,5 @@ for l in MSVCRT OLDNAMES msvcprt; do rm -f "build/empty/lib$l.a"; llvm-ar rcs "b
 clang++ --target=x86_64-w64-mingw32 -fuse-ld=lld -shared -static -s -Lbuild/empty -Wl,--exclude-all-symbols -Wl,--no-insert-timestamp \
 	-o build/tobdlss.addon64 build/{loader,core,runtime,bridge,version}.o \
 	external/dlss/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib build/libvcruntime140.a build/libmsvcp140.a \
-	-ld3d11 -ldxgi -ld3dcompiler_47 -lopengl32 -ladvapi32 -luser32 -lucrt
+	-ld3d11 -ldxgi -ld3dcompiler_47 -lopengl32 -ladvapi32 -luser32 -lshell32 -lole32 -lucrt
 sha256sum build/tobdlss.addon64

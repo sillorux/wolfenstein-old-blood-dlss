@@ -10,6 +10,7 @@
 
 extern "C" const tob::Core *tob_get_core_api(uint32_t version, uint32_t size);
 
+void tob_texture_created(uint64_t handle, uint32_t w, uint32_t h, uint32_t kind); void tob_texture_destroyed(uint64_t handle);
 using namespace reshade::api;
 namespace {
 HMODULE g_module;
@@ -104,6 +105,15 @@ bool draw_or_dispatch_indirect(command_list *c, indirect_command t, resource b, 
 bool clear_depth_stencil_view(command_list *c, resource_view v, const float *d, const uint8_t *s, uint32_t n, const rect *r) {
     ENTER(bridge_device(c), false); return g_core && g_core->clear_depth_stencil_view && g_core->clear_depth_stencil_view(c, v, d, s, n, r);
 }
+// Large textures of the game: tells which size its texture pool really has.
+void init_resource(device *d, const resource_desc &desc, const subresource_data *, resource_usage, resource r) {
+    if (desc.type != resource_type::texture_2d || !gl(d)) return;
+    if (desc.texture.width < 4096) return;
+    const uint32_t n = uint32_t(desc.texture.format);
+    ::tob_texture_created(r.handle, desc.texture.width, desc.texture.height, n >= uint32_t(format::r8g8b8a8_typeless) && n <= uint32_t(format::r8g8b8a8_snorm) ? 1 :
+        n >= uint32_t(format::bc1_typeless) && n <= uint32_t(format::bc3_unorm_srgb) ? 2 : 0);
+}
+void destroy_resource(device *d, resource r) { if (gl(d)) ::tob_texture_destroyed(r.handle); }
 void present(effect_runtime *runtime) {
     if (!gl(bridge_runtime_device(runtime))) return;
     if (!g_core) try_load();
@@ -141,6 +151,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(draw_or_dispatch_indirect);
         reshade::register_event<reshade::addon_event::clear_depth_stencil_view>(clear_depth_stencil_view);
         reshade::register_event<reshade::addon_event::reshade_present>(present);
+        reshade::register_event<reshade::addon_event::init_resource>(init_resource);
+        reshade::register_event<reshade::addon_event::destroy_resource>(destroy_resource);
         reshade::register_overlay("Wolfenstein Old Blood DLSS", overlay);
     } else if (reason == DLL_PROCESS_DETACH) { tob_detach(reserved != nullptr); reshade::unregister_addon(module); }
     return TRUE;

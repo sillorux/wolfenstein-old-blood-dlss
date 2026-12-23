@@ -1,2 +1,2 @@
 #pragma once
-#define TOB_VERSION "0.5.0"
+#define TOB_VERSION "0.6.0"

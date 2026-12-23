@@ -53,7 +53,7 @@ struct Draw
 	}
 };
 
-bool enabled = true;
+bool enabled = true; unsigned builds = 0;
 bool bones_missing = false; // an animated model whose bones could not be found
 std::unordered_map<GLuint, Program> programs;
 std::vector<Draw> now, then;
@@ -125,10 +125,25 @@ void parse(Program &p, GLuint game, const std::string &source)
 	p.usable = true;
 }
 
+// The game links one vertex shader into many programs. The motion program made from it is the same each time unless
+// the attribute slots differ, and building one can take a tenth of a second: so each is built once and shared.
+std::unordered_map<std::string, GLuint> shared;
+void (*on_build)(uint32_t vs) = nullptr;
 bool build(Program &p, GLuint game, const std::string &source, void (*log)(const char *, ...))
 {
 	const size_t main = source.find("void main");
 	if (main == std::string::npos) return false;
+	// Same attribute slots as the game's program, so its vertex arrays fit.
+	std::vector<std::pair<std::string, GLint>> slots; std::string key = std::to_string(p.vs);
+	for (size_t i = 0; (i = source.find("\nin vec", i)) != std::string::npos;)
+	{
+		i += 9; std::string name; while (i < source.size() && word(source[i])) name += source[i++];
+		const GLint slot = interop::glGetAttribLocation(game, name.c_str()); slots.emplace_back(name, slot); key += "," + std::to_string(slot);
+	}
+	const auto found = shared.find(key);
+	if (found != shared.end()) p.program = found->second;
+	else
+	{
 	std::vector<std::string> names{ "matrices_ubo", "matrices" };
 	std::string declarations;
 	for (const Uniform &u : p.uniforms) { names.push_back(u.name); declarations += "uniform vec4 then" + u.name + (u.size > 1 ? "[" + std::to_string(u.size) + "]" : "") + ";\n"; }
@@ -158,17 +173,15 @@ void main() {
 	if (!vs || !fs) return false;
 	p.program = interop::glCreateProgram();
 	interop::glAttachShader(p.program, vs); interop::glAttachShader(p.program, fs);
-	// Same attribute slots as the game's program, so its vertex arrays fit.
-	for (size_t i = 0; (i = source.find("\nin vec", i)) != std::string::npos;)
-	{
-		i += 9; std::string name; while (i < source.size() && word(source[i])) name += source[i++];
-		const GLint slot = interop::glGetAttribLocation(game, name.c_str());
-		if (slot >= 0) interop::glBindAttribLocation(p.program, GLuint(slot), name.c_str());
-	}
+	for (const auto &[name, slot] : slots) if (slot >= 0) interop::glBindAttribLocation(p.program, GLuint(slot), name.c_str());
 	interop::glLinkProgram(p.program);
 	interop::glDeleteShader(vs); interop::glDeleteShader(fs);
 	GLint ok = 0; interop::glGetProgramiv(p.program, interop::GL_LINK_STATUS_, &ok);
 	if (!ok) { char message[600] = {}; interop::glGetProgramInfoLog(p.program, sizeof message, nullptr, message); log("object motion: link error for %08x: %s", p.vs, message); return false; }
+	shared[key] = p.program;
+	log("object motion: program for vertex shader %08x built", p.vs); ++builds;
+	if (on_build) on_build(p.vs);
+	}
 	for (Uniform &u : p.uniforms)
 	{
 		const std::string index = u.size > 1 ? "[0]" : "";
@@ -182,7 +195,6 @@ void main() {
 		if (a != ~0u) interop::glUniformBlockBinding(p.program, a, kNowBinding);
 		if (b != ~0u) interop::glUniformBlockBinding(p.program, b, kThenBinding);
 	}
-	log("object motion: program for vertex shader %08x ready", p.vs);
 	return true;
 }
 
@@ -209,7 +221,6 @@ void note(uint64_t frame, GLuint game, uint32_t vs, Source source, uint32_t coun
 	auto it = programs.find(game);
 	if (it == programs.end() || it->second.vs != vs)
 	{
-		if (it != programs.end() && it->second.program) interop::glDeleteProgram(it->second.program);
 		it = programs.insert_or_assign(game, Program{}).first; it->second.vs = vs;
 		parse(it->second, game, source());
 	}
@@ -352,7 +363,7 @@ void replay(uint64_t frame, GLuint depth, GLuint motion, UINT w, UINT h, const f
 	interop::glActiveTexture(interop::GL_TEXTURE0_ + kDepthUnit);
 	glBindTexture(GL_TEXTURE_2D, depth);
 
-	GLuint bound = 0;
+	GLuint bound = 0; const unsigned built_before = builds;
 	for (size_t i = 0; i < now.size(); ++i)
 	{
 		const Draw &d = now[i];
@@ -365,7 +376,11 @@ void replay(uint64_t frame, GLuint depth, GLuint motion, UINT w, UINT h, const f
 		{
 			++stats.fresh; continue;
 		}
-		if (!p.program && !build(p, d.source, source(d.source), log)) { p.usable = false; ++stats.failed; continue; }
+		if (!p.program)
+		{
+			if (builds > built_before) { ++stats.fresh; continue; } // one new shader per frame: the rest get camera motion until then
+			if (!build(p, d.source, source(d.source), log)) { p.usable = false; ++stats.failed; continue; }
+		}
 		if (bound != p.program) { bound = p.program; interop::glUseProgram(bound); interop::glUniform1i(p.u_depth, kDepthUnit); interop::glUniform2f(p.u_size, float(w), float(h)); }
 		size_t at = 0;
 		for (const Uniform &u : p.uniforms)
@@ -398,12 +413,19 @@ void replay(uint64_t frame, GLuint depth, GLuint motion, UINT w, UINT h, const f
 	stats.draw_us += clock_us() - begin;
 }
 
+// Builds the motion program for a game program ahead of its first use. False if it cannot be used.
+bool prepare(GLuint game, uint32_t vs, const std::string &source, void (*log)(const char *, ...))
+{
+	Program p; p.vs = vs; parse(p, game, source);
+	return p.usable && build(p, game, source, log);
+}
+
 void end_frame() { last_stats = stats; stats = {}; }
 
 void stop()
 {
-	for (auto &it : programs) if (it.second.program) interop::glDeleteProgram(it.second.program);
-	programs.clear(); now.clear(); then.clear(); seen.clear(); now_frame = then_frame = 0;
+	for (const auto &it : shared) interop::glDeleteProgram(it.second);
+	shared.clear(); programs.clear(); now.clear(); then.clear(); seen.clear(); now_frame = then_frame = 0;
 	if (fbo) interop::glDeleteFramebuffers(1, &fbo);
 	if (ring) interop::glDeleteBuffers(1, &ring);
 	fbo = ring = 0;

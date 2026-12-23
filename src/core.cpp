@@ -5,7 +5,9 @@
 #include "version.h"
 #include "bridge.h"
 #include <cstring>
+#include <algorithm>
 #include <d3d11.h>
+#include <shlobj.h>
 #include <d3dcompiler.h>
 #include <GL/gl.h>
 #include <wrl/client.h>
@@ -34,7 +36,6 @@ bool g_hotkeys = true;
 bool g_dlaa = false, g_no_dof = false;
 float g_sharpness = 0.5f;
 float g_edge = 0.0f; // edge smoothing after DLSS
-float g_texture_detail = 0.5f; // mip levels sharper than the game picks, 0 = the game's own
 // Super Resolution: the engine's own resolution scale (rs_* variables, as in The Evil Within).
 struct QualityMode { const char *name; float scale; };
 constexpr QualityMode kQualityModes[] = { { "DLAA (100%)", 1.0f }, { "Quality (67%)", 0.667f }, { "Balanced (58%)", 0.58f },
@@ -59,10 +60,12 @@ void log(const char *fmt, ...)
 int read_int(const wchar_t *key, int fallback) { return GetPrivateProfileIntW(L"DLSS", key, fallback, g_ini.c_str()); }
 void write_int(const wchar_t *key, int value) { WritePrivateProfileStringW(L"DLSS", key, std::to_wstring(value).c_str(), g_ini.c_str()); }
 namespace objmotion { extern bool enabled; }
-void save() { write_int(L"Dlaa", g_dlaa); write_int(L"NoDof", g_no_dof); write_int(L"ObjectMotion", objmotion::enabled); write_int(L"SharpHundredths", int(g_sharpness * 100.0f + 0.5f)); write_int(L"EdgeHundredths", int(g_edge * 100.0f + 0.5f)); write_int(L"TextureDetailHundredths", int(g_texture_detail * 100.0f + 0.5f)); write_int(L"Quality", g_quality); write_int(L"Model", int(g_model)); write_int(L"Hotkeys", g_hotkeys);
+namespace pool { extern bool fix; }
+void save() { write_int(L"Dlaa", g_dlaa); write_int(L"NoDof", g_no_dof); write_int(L"ObjectMotion", objmotion::enabled); write_int(L"SharpHundredths", int(g_sharpness * 100.0f + 0.5f)); write_int(L"EdgeHundredths", int(g_edge * 100.0f + 0.5f)); write_int(L"BigTexturePool", pool::fix); write_int(L"Quality", g_quality); write_int(L"Model", int(g_model)); write_int(L"Hotkeys", g_hotkeys);
 }
 
 #include "cvar.h"
+#include "pool.h"
 #include "interop.h"
 #include "dlss.h"
 #include "objmotion.h"
@@ -79,7 +82,7 @@ uint64_t g_dlaa_done = 0, g_grade_frame = 0; // frame in which the grade pass wa
 // switches between them in play, so it is recognised by what it samples, not by one hash. Checked against
 // all 476 programs in the game's data: only those three match. The constants the add-on changes are read
 // from each shader's text, because their slots differ between versions.
-struct PipeClass { bool scene_vs = false, ssr = false, grade = false, final_copy = false; uint32_t vs = 0, fs = 0; int vt_index = -1, vt_component = 0;
+struct PipeClass { bool video = false, scene_vs = false, ssr = false, grade = false, final_copy = false; uint32_t vs = 0, fs = 0; int vt_index = -1, vt_component = 0;
 	int window_slot = -1, dof_slot = -1, sss_slot = -1, scale_slot = -1; };
 int slot_after(const std::string &text, const char *pattern)
 {
@@ -109,6 +112,7 @@ PipeClass classify(uint64_t pipe)
 		// Virtual texture sampling takes its LOD from screen derivatives times widthInTexels.
 		const std::string &fs_source = it->second.source[5];
 		const auto has = [&](const char *sampler) { return fs_source.find(std::string("uniform sampler2D ") + sampler + ";") != std::string::npos; };
+		c.video = has("samp_binkcr") && has("samp_binkcb");
 		c.grade = has("samp_viewcolormap") && has("samp_viewdepthmap") && has("samp_glaremap") && has("samp_dynamiccc");
 		if (c.grade)
 		{
@@ -648,8 +652,7 @@ void patch_uniform(VtPatch &p, std::unordered_map<uint64_t, GLint> &locations, i
 void vt_patch()
 {
 	vt_restore();
-	const bool detail = g_texture_detail > 0.001f && g_dlaa && !g_engine.failed && g_dlaa_done + 1 >= g_frame;
-	if (!g_vt_enabled || (!sr_active() && !detail) || g_grade_frame == g_frame || !g_scene_w || !g_render_w) return;
+	if (!g_vt_enabled || !sr_active() || g_grade_frame == g_frame || !g_scene_w || !g_render_w) return;
 	const PipeClass c = classify(t_pipe);
 	if (c.vt_index < 0 && c.sss_slot < 0) return;
 	if (!g_gl_loaded && !(g_gl_loaded = interop::load_functions(log))) return;
@@ -658,7 +661,7 @@ void vt_patch()
 	{
 		++g_vt_patched;
 		bool components[4] = {}; components[c.vt_component] = true;
-		patch_uniform(g_vt_patch, g_vt_locations, c.vt_index, components, fraction * (detail ? std::exp2(-g_texture_detail) : 1.0f));
+		patch_uniform(g_vt_patch, g_vt_locations, c.vt_index, components, fraction);
 	}
 	if (c.sss_slot >= 0 && g_sss_enabled && fraction < 0.999f)
 	{
@@ -729,8 +732,58 @@ void bind_pipeline_states(command_list *, uint32_t count, const dynamic_state *s
 }
 
 
-bool draw(command_list *cmd, uint32_t v, uint32_t i, uint32_t, uint32_t) { if (g_in_replay) return false; ssr_restore(); clear_ssr_target(); ssr_composite_input(); vt_patch(); apply_jitter(cmd); maybe_dlaa(); if (sr_draw(cmd, v, i, 0, false)) return true; count_jittered(); return false; }
-bool draw_indexed(command_list *cmd, uint32_t n, uint32_t i, uint32_t first, int32_t vo, uint32_t) { if (g_in_replay) return false; ssr_restore(); clear_ssr_target(); ssr_composite_input(); vt_patch(); apply_jitter(cmd); note_object(n, i, first, vo); maybe_dlaa(); if (sr_draw(cmd, n, i, vo, true)) return true; count_jittered(); return false; }
+// The game draws its loading video a few frames before the first picture has been decoded. The textures are all zero
+// then, which in the video's colour format is bright green. Neutral colour textures make those frames black.
+struct VideoSwap { GLint unit; GLuint ours, old; };
+std::vector<VideoSwap> g_video_swaps; GLuint g_video_grey = 0; uint64_t g_video_frame = 0; bool g_video_started = false;
+void video_restore()
+{
+	if (g_video_swaps.empty()) return;
+	GLint active = 0; glGetIntegerv(interop::GL_ACTIVE_TEXTURE_, &active);
+	for (const VideoSwap &w : g_video_swaps)
+	{
+		interop::glActiveTexture(interop::GL_TEXTURE0_ + w.unit); GLint bound = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+		if (GLuint(bound) == w.ours) glBindTexture(GL_TEXTURE_2D, w.old);
+	}
+	interop::glActiveTexture(active); g_video_swaps.clear();
+}
+bool empty_texture(GLuint texture) // looks at the middle only
+{
+	GLint w = 0, h = 0; interop::glGetTextureLevelParameteriv(texture, 0, GL_TEXTURE_WIDTH, &w); interop::glGetTextureLevelParameteriv(texture, 0, GL_TEXTURE_HEIGHT, &h);
+	if (w < 1 || h < 1) return false;
+	GLint pack = 0; glGetIntegerv(0x88ED /* PIXEL_PACK_BUFFER_BINDING */, &pack); if (pack) interop::glBindBuffer(0x88EB, 0);
+	unsigned char value[8] = { 1 }; interop::glGetTextureSubImage(texture, 0, w / 2, h / 2, 0, 1, 1, 1, 0x1903 /* RED */, GL_UNSIGNED_BYTE, sizeof value, value);
+	if (pack) interop::glBindBuffer(0x88EB, pack);
+	return value[0] == 0;
+}
+void video_draw()
+{
+	if (!classify(t_pipe).video) return;
+	if (g_frame > g_video_frame + 10) g_video_started = false; // another video
+	g_video_frame = g_frame;
+	if (g_video_started || (!g_gl_loaded && !(g_gl_loaded = interop::load_functions(log)))) return;
+	const GLuint cr = bound_texture(t_pipe, "samp_binkcr"), cb = bound_texture(t_pipe, "samp_binkcb");
+	if (!cr || !cb || !empty_texture(cr) || !empty_texture(cb)) { g_video_started = true; return; }
+	static int told = 0; if (told < 20) { ++told; log("video without a picture yet: drawn black"); }
+	GLint active = 0; glGetIntegerv(interop::GL_ACTIVE_TEXTURE_, &active);
+	if (!g_video_grey)
+	{
+		static const unsigned char grey[4] = { 128, 128, 128, 255 }; interop::glCreateTextures(GL_TEXTURE_2D, 1, &g_video_grey);
+		interop::glTextureStorage2D(g_video_grey, 1, 0x8058, 1, 1); interop::glClearTexImage(g_video_grey, 0, GL_RGBA, GL_UNSIGNED_BYTE, grey);
+	}
+	const GLuint program = GLuint(t_pipe & 0xffffffff);
+	for (const auto &[name, old] : { std::pair<const char *, GLuint>{ "samp_binkcr", cr }, { "samp_binkcb", cb } })
+	{
+		GLint unit = -1; interop::glGetUniformiv(program, interop::glGetUniformLocation(program, name), &unit); if (unit < 0 || unit > 31) continue;
+		interop::glActiveTexture(interop::GL_TEXTURE0_ + unit); glBindTexture(GL_TEXTURE_2D, g_video_grey); g_video_swaps.push_back({ unit, g_video_grey, old });
+	}
+	interop::glActiveTexture(active);
+}
+
+void rec_draw(uint32_t, uint32_t, int32_t) {}
+
+bool draw(command_list *cmd, uint32_t v, uint32_t i, uint32_t, uint32_t) { if (g_in_replay) return false; rec_draw(v, 0, 0); video_restore(); video_draw(); ssr_restore(); clear_ssr_target(); ssr_composite_input(); vt_patch(); apply_jitter(cmd); maybe_dlaa(); if (sr_draw(cmd, v, i, 0, false)) return true; count_jittered(); return false; }
+bool draw_indexed(command_list *cmd, uint32_t n, uint32_t i, uint32_t first, int32_t vo, uint32_t) { if (g_in_replay) return false; rec_draw(n, first, vo); video_restore(); video_draw(); ssr_restore(); clear_ssr_target(); ssr_composite_input(); vt_patch(); apply_jitter(cmd); note_object(n, i, first, vo); maybe_dlaa(); if (sr_draw(cmd, n, i, vo, true)) return true; count_jittered(); return false; }
 
 // glUniform* arrives as push_constants: param is the uniform location, values are 32-bit words.
 void push_constants(command_list *, shader_stage, pipeline_layout, uint32_t param, uint32_t first, uint32_t count, const void *values)
@@ -848,7 +901,7 @@ BOOL WINAPI deleting_context(HGLRC context)
 {
 	if (!g_closing.exchange(true))
 	{
-		log("game is closing its OpenGL context: shutting DLSS down");
+		log("game is closing its OpenGL context: shutting DLSS down"); pool::write_settings();
 		for (int i = 0; i < 200 && g_in_engine; ++i) Sleep(1); // let a frame on the render thread finish
 		if (!g_in_engine) guarded_close();
 		log("DLSS shut down");
@@ -883,6 +936,42 @@ void watch_exit()
 	log("orderly shutdown not available");
 }
 
+// Shaders that need a motion program sooner or later, from play. Built in the menu and on loading screens, so that
+// they do not stop the game for a tenth of a second in the middle of a fight. New ones are remembered in the ini.
+std::unordered_set<uint32_t> g_moving_shaders = { 0x35b28aca, 0xd2f9cbf0, 0xc237960c, 0xd8b11a86, 0xf30dd5c1, 0xdfce9207, 0x9e691688,
+	0x1966f8de, 0x80ea9931, 0x3d08a286, 0x12e640c9, 0x09b84766, 0xa966fbfb, 0xf5d96cc2, 0xa18cf899, 0xddbaf17b, 0x97788ec4,
+	0xa742f1a3, 0x7874663a, 0x5455e2e5, 0x2ff031b0 };
+void load_moving_shaders()
+{
+	wchar_t text[1024] = L""; GetPrivateProfileStringW(L"DLSS", L"MovingShaders", L"", text, 1024, g_ini.c_str());
+	for (wchar_t *p = text; *p;) { wchar_t *end = nullptr; const uint32_t v = uint32_t(wcstoul(p, &end, 16)); if (end == p) break; if (v) g_moving_shaders.insert(v); p = *end ? end + 1 : end; }
+}
+void remember_shader(uint32_t vs)
+{
+	if (!g_moving_shaders.insert(vs).second || g_moving_shaders.size() > 100) return;
+	wchar_t text[1024] = L"", one[12]; GetPrivateProfileStringW(L"DLSS", L"MovingShaders", L"", text, 1000, g_ini.c_str());
+	swprintf(one, 12, L"%ls%08x", *text ? L"," : L"", vs); wcscat(text, one); WritePrivateProfileStringW(L"DLSS", L"MovingShaders", text, g_ini.c_str());
+}
+void prepare_shaders()
+{
+	static std::vector<std::pair<uint64_t, uint32_t>> waiting; static std::unordered_set<uint64_t> done; static size_t known = 0;
+	if (!g_dlaa || !objmotion::enabled || !g_gl_loaded || !g_engine.ready) return;
+	if (g_jittered_draws > 0 || g_jittered_last > 0) return; // in play
+	if (waiting.empty() && g_frame % 30 == 0)
+	{
+		const std::lock_guard lock(g_host->metadata->mutex);
+		if (g_host->metadata->programs.size() == known) return;
+		known = g_host->metadata->programs.size();
+		for (const auto &[pipe, program] : g_host->metadata->programs) if (g_moving_shaders.count(program.hash[1]) && done.insert(pipe).second) waiting.emplace_back(pipe, program.hash[1]);
+	}
+	const unsigned before = objmotion::shared.size();
+	while (!waiting.empty() && objmotion::shared.size() == before) // at most one new one per frame
+	{
+		const auto [pipe, vs] = waiting.back(); waiting.pop_back(); const GLuint program = GLuint(pipe & 0xffffffff);
+		if (interop::glIsProgram(program)) objmotion::prepare(program, vs, vertex_source(pipe), log);
+	}
+}
+
 void present(effect_runtime *runtime)
 {
 	watch_exit();
@@ -892,7 +981,7 @@ void present(effect_runtime *runtime)
 		static unsigned frames = 0;
 		if (++frames > 120) { frames = 0; g_closing = false; g_engine.failed = false; log("still running: DLSS may start again"); }
 	}
-	if (g_gl_loaded) { vt_restore(); ssr_restore(); }
+	if (g_gl_loaded) { vt_restore(); ssr_restore(); video_restore(); }
 	apply_dof();
 	apply_scale();
 	watch_state();
@@ -901,6 +990,8 @@ void present(effect_runtime *runtime)
 	// Safety net: without bones the hands and weapon would get the scenery's motion. No motion is nearly right for them.
 	if (objmotion::bones_missing && g_engine.hands_distance == 0.0f) { g_engine.hands_distance = 32.0f; log("bones missing: nothing closer than 32 units moves with the scenery"); }
 	objmotion::end_frame();
+	prepare_shaders();
+	pool::frame(g_frame, g_vp_valid && g_grade_frame + 2 >= g_frame && g_grade_frame);
 	g_jittered_last = g_jittered_draws; g_jittered_draws = 0;
 	{
 		static uint64_t next = 300;
@@ -953,9 +1044,8 @@ void overlay(effect_runtime *)
 		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sharpens what DLSS puts out. High values draw outlines around things.");
 		changed |= ImGui::SliderFloat("Edge smoothing", &g_edge, 0.0f, 1.0f, "%.2f");
 		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Extra smoothing after DLSS. Softens the picture; 0 is off.");
-		changed |= ImGui::SliderFloat("Texture detail", &g_texture_detail, 0.0f, 1.0f, "%.2f");
-		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loads sharper texture levels than the game would. 0 is the game's own choice.\nToo high can make textures load in later or shimmer.");
 	}
+	pool::menu(changed);
 	changed |= ImGui::Checkbox("Disable depth of field", &g_no_dof);
 	if (g_dlaa && g_msaa > 0) ImGui::TextWrapped("The game's own anti-aliasing (MSAA, %d) is on. DLSS replaces it: set Anti-Aliasing to Off in the video options.", g_msaa);
 	if (g_dlaa) ImGui::Text("DLSS: %s, evaluations %llu", g_engine.ready ? "ready" : g_engine.failed ? "FAILED (see tobdlss.log)" : "starting", (unsigned long long)g_engine.evaluations);
@@ -976,17 +1066,21 @@ bool start(const tob::Host *host)
 	static tob::Host copy;
 	copy = *host; g_host = &copy;
 	g_ini = std::wstring(host->dir) + L"\\tobdlss.ini";
-	if (!g_logfile) g_logfile = _wfopen((std::wstring(host->dir) + L"\\tobdlss.log").c_str(), L"a");
+	const std::wstring log_path = std::wstring(host->dir) + L"\\tobdlss.log"; WIN32_FILE_ATTRIBUTE_DATA old{};
+	const bool full = GetFileAttributesExW(log_path.c_str(), GetFileExInfoStandard, &old) && old.nFileSizeLow > 1000000; // start a new one now and then
+	if (!g_logfile) g_logfile = _wfopen(log_path.c_str(), full ? L"w" : L"a");
 	g_hotkeys = read_int(L"Hotkeys", 1) != 0;
 	g_dlaa = read_int(L"Dlaa", 1) != 0; // on for new installs; a saved choice wins
 	g_no_dof = read_int(L"NoDof", 0) != 0;
 	objmotion::enabled = read_int(L"ObjectMotion", 1) != 0;
 	g_sharpness = read_int(L"SharpHundredths", 50) / 100.0f;
 	g_edge = std::clamp(read_int(L"EdgeHundredths", 0) / 100.0f, 0.0f, 1.0f);
-	g_texture_detail = std::clamp(read_int(L"TextureDetailHundredths", 50) / 100.0f, 0.0f, 1.0f);
+	pool::fix = read_int(L"BigTexturePool", 1) != 0; pool::seen_compressed = read_int(L"SeenCompressed", 0) != 0;
+	if (GetFileAttributesW((std::wstring(host->dir) + L"\\WolfTOBUnlocker.ini").c_str()) != INVALID_FILE_ATTRIBUTES) log("FPS unlock mod (WolfTOBUnlocker) found: %s", GetModuleHandleW(L"dinput8.dll") ? "loaded" : "not loaded yet");
 	g_quality = std::clamp(read_int(L"Quality", 0), 0, kQualityCount - 1);
 	g_model = unsigned(read_int(L"Model", 11));
 	log("core started");
+	load_moving_shaders(); objmotion::on_build = remember_shader;
 	log("Wolfenstein Old Blood DLSS " TOB_VERSION " started");
 	return true;
 }
@@ -1000,6 +1094,9 @@ const tob::Core g_api = {
 	bind_index_buffer, nullptr, nullptr, bind_pipeline_states,
 };
 }
+
+void tob_texture_created(uint64_t handle, uint32_t w, uint32_t h, uint32_t kind) { pool::texture_created(handle, w, h, kind); }
+void tob_texture_destroyed(uint64_t handle) { pool::texture_destroyed(handle); }
 
 // From DllMain. If this DLL goes while the process lives, the game must not call into it any more.
 void tob_detach(bool process_ending)

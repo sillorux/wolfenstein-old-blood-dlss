@@ -26,6 +26,7 @@ using Microsoft::WRL::ComPtr;
 	X(void, glVertexArrayAttribFormat, GLuint, GLuint, GLint, GLenum, GLboolean, GLuint) \
 	X(void, glVertexArrayAttribBinding, GLuint, GLuint, GLuint) \
 	X(GLint, glGetAttribLocation, GLuint, const char *) \
+	X(void, glClearTexImage, GLuint, GLint, GLenum, GLenum, const void *) \
 	X(void, glCreateTextures, GLenum, GLsizei, GLuint *) \
 	X(void, glTextureStorage2D, GLuint, GLsizei, GLenum, GLsizei, GLsizei) \
 	X(void, glCreateFramebuffers, GLsizei, GLuint *) \
@@ -83,7 +84,16 @@ using Microsoft::WRL::ComPtr;
 	X(void, glGetInteger64i_v, GLenum, GLuint, long long *) \
 	X(void, glDrawElementsBaseVertex, GLenum, GLsizei, GLenum, const void *, GLint) \
 	X(void, glDeleteProgram, GLuint) \
-	X(void, glDeleteBuffers, GLsizei, const GLuint *)
+	X(GLboolean, glIsProgram, GLuint) \
+	X(void, glDeleteBuffers, GLsizei, const GLuint *) \
+	X(void, glGetQueryiv, GLenum, GLenum, GLint *) \
+	X(void, glGetQueryObjectuiv, GLuint, GLenum, GLuint *) \
+	X(void *, glFenceSync, GLenum, GLbitfield) \
+	X(GLenum, glClientWaitSync, void *, GLbitfield, unsigned long long) \
+	X(void, glDeleteSync, void *) \
+	X(void *, glMapNamedBufferRange, GLuint, ptrdiff_t, ptrdiff_t, GLbitfield) \
+	X(GLboolean, glUnmapNamedBuffer, GLuint) \
+	X(void, glClearNamedFramebufferfv, GLuint, GLenum, GLint, const GLfloat *)
 
 #define X(ret, name, ...) inline ret (WINAPI *name)(__VA_ARGS__) = nullptr;
 TOB_GL_FUNCTIONS(X)

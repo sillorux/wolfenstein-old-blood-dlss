@@ -4,9 +4,11 @@ This DLSS mod improves the image quality of **Wolfenstein: The Old Blood** and m
 shimmer when you move, and a sharper picture. It adds NVIDIA DLAA, which is DLSS used as anti-aliasing at full resolution, in place
 of the game's own MSAA. DLSS upscaling modes are included, but are experimental. It runs as a [ReShade](https://reshade.me) add-on.
 
-**Pre-release 0.5.0.** Tested in the game on one PC (RTX 5070 Ti, 2560x1440, Steam version). Other setups are untested.
+It also fixes the distant buildings whose textures flicker and change colour.
 
-**[Download TOBDLSS-0.5.0.zip](https://github.com/sillorux/wolfenstein-old-blood-dlss/raw/main/download/TOBDLSS-0.5.0.zip)**
+**Version 0.6.0.** Tested in the game on one PC (RTX 5070 Ti 16 GB, 2560x1440, Steam version). Other setups are untested.
+
+**[Download TOBDLSS-0.6.0.zip](https://github.com/sillorux/wolfenstein-old-blood-dlss/raw/main/download/TOBDLSS-0.6.0.zip)**
 
 Looking for a DLSS mod for Wolfenstein: The New Order? That is a separate one:
 [dlss-addons by Gabarsolon](https://github.com/Gabarsolon/dlss-addons). This mod is only for The Old Blood.
@@ -31,7 +33,31 @@ Looking for a DLSS mod for Wolfenstein: The New Order? That is a separate one:
 
 Do not install it next to the New Order version of the add-on (`wnodlss.addon64`).
 
-To uninstall, delete `tobdlss.addon64`, `tobdlss.ini` and `tobdlss.log`.
+To uninstall, first untick **Fix flickering building textures** in the Home menu and quit the game. That puts the game's own texture
+settings back. Then delete `tobdlss.addon64`, `tobdlss.ini`, `tobdlss.log` and `base\graphicsprofiles.json.tobdlss-backup`.
+
+## Flickering buildings and video memory
+
+The game has too little room for a level's textures, even on Ultra, so parts of distant buildings kept switching to a blurry copy
+with the wrong colour. This is now fixed and also optimized for cards with 6 GB of VRAM and above.
+
+- **Cards with 12 GB or more:** start the game once with the mod, then restart it. The fix uses about 3 GB of VRAM, or 640 MB if you
+  set **VT Compress** to **Enabled** in the game's advanced video options.
+- **Cards with less than 12 GB:** set **VT Compress** to **Enabled**, play for a moment, then restart the game. The fix then uses about
+  640 MB, less than the 768 MB the game normally uses on Ultra. Without VT Compress the fix stays off.
+
+You only need to do this once.
+
+| Memory for building textures | VT Compress Enabled | VT Compress Disabled (part of Ultra) |
+|---|---|---|
+| Normal size | 160 MB | 768 MB |
+| With the fix | 640 MB | 3 GB (12 GB cards and up only) |
+
+## Works with the FPS unlock mod
+
+On its own, this mod does not change the game's 60 fps cap, and it is not a performance mod. If you want more than 60 fps, please
+follow this link to [Unofficial PC Patch - High FPS Physics Fix](https://www.nexusmods.com/wolfensteintheoldblood/mods/13) by DK05.
+The two were played together at 120 fps.
 
 ## Settings
 
@@ -42,17 +68,10 @@ To uninstall, delete `tobdlss.addon64`, `tobdlss.ini` and `tobdlss.log`.
 | DLSS model | K | Leave it here unless you want to compare |
 | Sharpening | 0.50 | High values put hard outlines around things |
 | Edge smoothing | 0 | Extra smoothing after DLSS; softens the picture |
-| Texture detail | 0.50 | Asks for sharper textures than the game would. Lower it if textures shimmer or load in late |
+| Fix flickering building textures | on | See above. Changes apply the next time the game starts |
 | Disable depth of field | off | Turns the game's depth of field off |
 | Object motion vectors | on | Real motion for characters, hands, weapons and vehicles. Leave it on |
 | Enable hotkeys | on | Turns F8 off when unticked |
-
-## Known limits
-
-- Smoke, fire, glass and other see-through effects have no motion of their own and can leave faint trails.
-- The upscaling modes have only been tried briefly.
-- The game's 60 fps cap is not changed. Video cutscenes are not processed.
-- The game may end abruptly right after it has shut down. No harm from this has been seen.
 
 If something goes wrong, open an issue with `tobdlss.log`, your graphics card, driver and resolution.
 
@@ -71,7 +90,9 @@ What differs from the New Order add-on: Old Blood's grading shader comes in thre
 their content; its bone data is in another slot; and some animated models are posed by the game itself.
 
 No game code is changed. The add-on writes a few engine settings in memory (MSAA, depth of field, render scale) and
-redirects the game's `wglDeleteContext` import so that DLSS is shut down before the game closes its graphics.
+redirects the game's `wglDeleteContext` import so that DLSS is shut down before the game closes its graphics. The building fix sets
+`vt_pageImageSizeUnique` (and, on cards under 12 GB, `vt_uncompressedPhysicalImages`) in `base\graphicsprofiles.json` and in the game's
+settings file in Saved Games, because the game reads them before add-ons load.
 
 ## Build it yourself
 

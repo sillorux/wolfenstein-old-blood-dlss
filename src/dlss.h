@@ -315,13 +315,14 @@ struct Engine {
 		return true;
 	}
 
+	int shown = 0; // frames since DLSS started
 	void release_feature() {
 		if (feature) NVSDK_NGX_D3D11_ReleaseFeature(feature);
 		feature = nullptr;
 		if (smoothed) glDeleteTextures(1, &smoothed);
 		smoothed = 0;
 		color.destroy(gl_device); depth.destroy(gl_device); motion.destroy(gl_device); output.destroy(gl_device);
-		width = height = out_width = out_height = 0; last_eval = ~0ull;
+		width = height = out_width = out_height = 0; last_eval = ~0ull; shown = 0;
 	}
 
 	// The copy to and from the game's image needs the same bit layout, so the shared textures follow its format.
@@ -424,7 +425,9 @@ struct Engine {
 		if (NVSDK_NGX_FAILED(result)) { failed = true; log("DLSS evaluate failed=0x%08x", result); return false; }
 		if (last_eval == ~0ull) log("DLSS evaluate ok, jitter=(%g,%g)", jitter[0], jitter[1]);
 		last_eval = frame; ++evaluations;
-		if (evaluations < 3) log("DLSS run: copy back");
+		// The first two frames only warm DLSS up: the game's own picture is shown, in case the first output is not usable yet.
+		if (dest == game_color && shown < 2) { ++shown; return true; }
+		if (evaluations < 5) log("DLSS run: copy back");
 		if (!interop::wglDXLockObjectsNV(gl_device, 4, objects)) { failed = true; return false; }
 		const GLuint result_texture = output.gl;
 		if (ldr()) {
